@@ -1552,7 +1552,7 @@ Return strictly valid JSON matching this schema:
         }
       };
 
-      const models = ["gemini-3-flash-preview", "gemini-2.5-flash"];
+      const models = ["gemini-flash-latest", "gemini-3-flash-preview"];
       let lastErr = null;
       let responseJson = null;
 
@@ -1660,7 +1660,8 @@ Return strictly valid JSON matching this schema:
         if (isAuthErr) {
           showToast("APK 단독 실행 시 [⚙️ 설정]에 Gemini API 키를 입력하거나 [텍스트 붙여넣기]를 이용해 주세요.", "error");
         } else {
-          showToast("사진 인식 중 오류가 발생했습니다. 네트워크 상태를 확인하고 다시 시도해 주세요.", "error");
+          console.error("사진 인식 오류:", err);
+        showToast("사진 인식 중 오류가 발생했습니다. " + (err && err.message ? err.message : "네트워크 상태를 확인하고 다시 시도해 주세요."), "error");
         }
       }
     }
