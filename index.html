@@ -94,9 +94,7 @@
     <!-- ==================== 상단 앱 바 ==================== -->
     <header class="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/80 px-4 py-3 flex items-center justify-between">
       <div class="flex items-center gap-2.5">
-        <div class="w-9 h-9 rounded-2xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white flex items-center justify-center font-en font-extrabold text-base shadow-sm shadow-indigo-200">
-          SV
-        </div>
+        <img src="./icon-192.png" alt="SnapVocab" class="w-9 h-9 rounded-2xl shadow-sm shadow-indigo-200">
         <div>
           <div class="flex items-center gap-1.5">
             <h1 class="font-en font-extrabold text-base tracking-tight text-slate-900 leading-none">SnapVocab</h1>
@@ -914,26 +912,17 @@
     // ==================== 1. 안드로이드 PWA & PWABuilder 호환 매니페스트/서비스 워커 등록 ====================
     (function setupAndroidPwaManifest() {
       try {
-        const iconSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
-          <defs>
-            <linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stop-color="#4f46e5"/>
-              <stop offset="100%" stop-color="#7c3aed"/>
-            </linearGradient>
-          </defs>
-          <rect width="512" height="512" rx="112" fill="url(#g)"/>
-          <text x="50%" y="56%" dominant-baseline="middle" text-anchor="middle" fill="#ffffff" font-family="Inter, Arial, sans-serif" font-weight="800" font-size="220">SV</text>
-        </svg>`;
-        const iconUrl = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(iconSvg);
+        const iconUrl = new URL("./icon-192.png", window.location.href).href, appleIconUrl = new URL("./icon-512.png", window.location.href).href
+        // 새 아이콘 파일(icon-192.png / icon-512.png) 사용;
 
         const appleIcon = document.createElement("link");
         appleIcon.rel = "apple-touch-icon";
-        appleIcon.href = iconUrl;
+        appleIcon.href = appleIconUrl;
         document.head.appendChild(appleIcon);
 
         const favicon = document.createElement("link");
         favicon.rel = "icon";
-        favicon.type = "image/svg+xml";
+        favicon.type = "image/png";
         favicon.href = iconUrl;
         document.head.appendChild(favicon);
 
@@ -959,8 +948,8 @@
                 background_color: "#f8fafc",
                 theme_color: "#4f46e5",
                 icons: [
-                  { src: iconUrl, sizes: "192x192", type: "image/svg+xml", purpose: "any maskable" },
-                  { src: iconUrl, sizes: "512x512", type: "image/svg+xml", purpose: "any maskable" }
+                  { src: iconUrl, sizes: "192x192", type: "image/png", purpose: "any maskable" },
+                  { src: appleIconUrl, sizes: "512x512", type: "image/png", purpose: "any maskable" }
                 ]
               };
               const manifestBlob = new Blob([JSON.stringify(manifest)], { type: "application/manifest+json" });
@@ -971,45 +960,8 @@
       } catch (_) {}
     })();
 
-    // PWABuilder용 PNG 아이콘(512x512, 192x192) 즉시 생성 & 다운로드
-    function downloadAppIconPng(size) {
-      try {
-        const canvas = document.createElement("canvas");
-        canvas.width = size;
-        canvas.height = size;
-        const ctx = canvas.getContext("2d");
-
-        const grad = ctx.createLinearGradient(0, 0, size, size);
-        grad.addColorStop(0, "#4f46e5");
-        grad.addColorStop(1, "#7c3aed");
-
-        // APK 아이콘은 안드로이드가 자체 마스킹하므로 전체 사각형 배경으로 채움
-        ctx.fillStyle = grad;
-        ctx.fillRect(0, 0, size, size);
-
-        // 중앙 "SV" 텍스트
-        ctx.fillStyle = "#ffffff";
-        ctx.font = `800 ${Math.round(size * 0.42)}px Inter, Arial, sans-serif`;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText("SV", size / 2, size * 0.53);
-
-        canvas.toBlob((blob) => {
-          if (!blob) return;
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement("a");
-          a.href = url;
-          a.download = `icon-${size}.png`;
-          document.body.appendChild(a);
-          a.click();
-          document.body.removeChild(a);
-          setTimeout(() => URL.revokeObjectURL(url), 1000);
-          showToast(`icon-${size}.png 아이콘을 저장했습니다!`, "success");
-        }, "image/png");
-      } catch (_) {
-        showToast("아이콘 생성 중 오류가 발생했습니다.", "error");
-      }
-    }
+    // PWABuilder용 PNG 아이콘(512x512, 192x192) 파일 다운로드
+    function downloadAppIconPng(size) { try { const a = document.createElement("a"), fileName = "icon-" + size + ".png", done = (a.href = "./" + fileName, a.download = fileName, document.body.appendChild(a), a.click(), document.body.removeChild(a), showToast(fileName + " 아이콘을 저장했습니다!", "success")) } catch (_) { showToast("아이콘 다운로드 중 오류가 발생했습니다.", "error") } }, "image/png");
 
     // ==================== 2. 상수 & 안전한 스토리지 래퍼 ====================
     const DEFAULT_API_KEY = "";
