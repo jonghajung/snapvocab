@@ -961,7 +961,7 @@
     })();
 
     // PWABuilder용 PNG 아이콘(512x512, 192x192) 파일 다운로드
-    function downloadAppIconPng(size) { try { const a = document.createElement("a"), fileName = "icon-" + size + ".png", done = (a.href = "./" + fileName, a.download = fileName, document.body.appendChild(a), a.click(), document.body.removeChild(a), showToast(fileName + " 아이콘을 저장했습니다!", "success")) } catch (_) { showToast("아이콘 다운로드 중 오류가 발생했습니다.", "error") } }, "image/png");
+    function downloadAppIconPng(size) { try { const a = document.createElement("a"), fileName = "icon-" + size + ".png", done = (a.href = "./" + fileName, a.download = fileName, document.body.appendChild(a), a.click(), document.body.removeChild(a), showToast(fileName + " 아이콘을 저장했습니다!", "success")) } catch (_) { showToast("아이콘 다운로드 중 오류가 발생했습니다.", "error") } }
 
     // ==================== 2. 상수 & 안전한 스토리지 래퍼 ====================
     const DEFAULT_API_KEY = "";
