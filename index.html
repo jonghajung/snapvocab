@@ -1078,6 +1078,21 @@
 
     function getActiveApiKey() {
       return (state.customApiKey || DEFAULT_API_KEY || "").trim();
+}
+
+const GEMINI_PROXY_BASE_URL = "https://snapvocab-proxy.jongha-j.workers.dev";
+
+function getGeminiGenerateContentUrl(model) {
+  const key = getActiveApiKey();
+  if (key) {
+    return (
+      "https://generativelanguage.googleapis.com/v1beta/models/" +
+      model +
+      ":generateContent?key=" +
+      encodeURIComponent(key)
+    );
+  }
+  return GEMINI_PROXY_BASE_URL + "/v1beta/models/" + model + ":generateContent";
     }
 
     async function fetchWithBackoff(url, options, maxRetries = 3) {
@@ -1331,8 +1346,7 @@
     }
 
     async function fetchGeminiTtsAudio(wordText) {
-      const key = getActiveApiKey();
-      const ttsUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${encodeURIComponent(key)}`;
+      const ttsUrl = getGeminiGenerateContentUrl("gemini-2.5-flash-preview-tts");
       const payload = {
         contents: [
           {
@@ -1507,7 +1521,6 @@
     }
 
     async function extractVocabularyFromImage(base64Jpeg) {
-      const key = getActiveApiKey();
       const promptText = `You are an OCR & English vocabulary extraction expert for Korean students.
 Look at this photo of an English vocabulary sheet or book page and extract ALL English words/expressions along with their Korean meanings.
 Rules:
@@ -1545,7 +1558,7 @@ Return strictly valid JSON matching this schema:
 
       for (const model of models) {
         try {
-          const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`;
+          const url = getGeminiGenerateContentUrl(model);
           responseJson = await fetchWithBackoff(
             url,
             {
@@ -1643,7 +1656,7 @@ Return strictly valid JSON matching this schema:
         switchView("review");
       } catch (err) {
         $("scan-loading-box").classList.add("hidden");
-        const isAuthErr = err && (err.status === 400 || err.status === 401 || err.status === 403);
+        const isAuthErr = getActiveApiKey() && err && (err.status === 400 || err.status === 401 || err.status === 403);
         if (isAuthErr) {
           showToast("APK 단독 실행 시 [⚙️ 설정]에 Gemini API 키를 입력하거나 [텍스트 붙여넣기]를 이용해 주세요.", "error");
         } else {
