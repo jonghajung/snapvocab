@@ -1350,7 +1350,7 @@ function getGeminiGenerateContentUrl(model) {
       const payload = {
         contents: [
           {
-            parts: [{ text: `Pronounce this English word clearly in natural American English: ${wordText}` }]
+            parts: [{ text: wordText }]
           }
         ],
         generationConfig: {
@@ -1359,18 +1359,7 @@ function getGeminiGenerateContentUrl(model) {
             voiceConfig: { prebuiltVoiceConfig: { voiceName: "Zephyr" } }
           }
         },
-        model: "gemini-2.5-flash-preview-tts"
-      };
-
-      const result = await fetchWithBackoff(
-        ttsUrl,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload)
-        },
-        2
-      );
+        model: "gemini-2.5-flash-preview-tts" }; const result = await fetchWithBackoff(ttsUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }, 1);
 
       const part = result?.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
       const audioData = part?.inlineData?.data;
@@ -1417,7 +1406,7 @@ function getGeminiGenerateContentUrl(model) {
       }
     }
 
-    async function speakEnglish(text, triggerBtn = null) {
+    function openTtsDb() { return new Promise((resolve, reject) => { try { const req = indexedDB.open("snapvocab-tts", 1); req.onupgradeneeded = () => { req.result.createObjectStore("audio"); }; req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error); } catch (e) { reject(e); } }); } async function idbGetTts(key) { try { const db = await openTtsDb(); return await new Promise((resolve) => { const req = db.transaction("audio", "readonly").objectStore("audio").get(key); req.onsuccess = () => resolve(req.result || null); req.onerror = () => resolve(null); }); } catch (_) { return null; } } async function idbPutTts(key, cached) { try { const db = await openTtsDb(); await new Promise((resolve) => { const tx = db.transaction("audio", "readwrite"); tx.objectStore("audio").put({ pcm: cached.pcm16.buffer.slice(cached.pcm16.byteOffset, cached.pcm16.byteOffset + cached.pcm16.byteLength), sampleRate: cached.sampleRate }, key); tx.oncomplete = () => resolve(); tx.onerror = () => resolve(); tx.onabort = () => resolve(); }); } catch (_) {} } async function getCachedTtsAudio(key) { if (ttsCache.has(key)) return ttsCache.get(key); const stored = await idbGetTts(key); if (!stored || !stored.pcm) return null; try { const pcm16 = new Int16Array(stored.pcm); const sampleRate = stored.sampleRate || 24000; const cached = { pcm16, sampleRate, wavUrl: URL.createObjectURL(pcmToWav(pcm16, sampleRate)) }; ttsCache.set(key, cached); return cached; } catch (_) { return null; } } async function cacheGeminiTts(key, wordText) { const cached = await fetchGeminiTtsAudio(wordText); ttsCache.set(key, cached); await idbPutTts(key, cached); return cached; } const ttsPrefetchAttempted = new Set(); const ttsPrefetchInFlight = new Set(); function prefetchTtsForWords(words) { try { const queue = []; const seen = new Set(); (words || []).forEach((item) => { const wordText = String((item && item.word) || item || "").trim(); const key = wordText.toLowerCase(); if (!wordText || seen.has(key) || ttsCache.has(key) || ttsPrefetchAttempted.has(key) || ttsPrefetchInFlight.has(key)) return; seen.add(key); queue.push({ key, wordText }); }); let index = 0; const worker = async () => { while (index < queue.length) { const job = queue[index++]; ttsPrefetchInFlight.add(job.key); try { if (!(await getCachedTtsAudio(job.key))) await cacheGeminiTts(job.key, job.wordText); } catch (_) {} finally { ttsPrefetchInFlight.delete(job.key); ttsPrefetchAttempted.add(job.key); } } }; const workers = Math.min(3, queue.length); for (let i = 0; i < workers; i++) worker(); } catch (_) {} } async function speakEnglish(text, triggerBtn = null) {
       const cleanText = String(text || "").trim();
       if (!cleanText) return;
 
@@ -1433,15 +1422,15 @@ function getGeminiGenerateContentUrl(model) {
         }
       };
 
-      if (ttsCache.has(cacheKey)) {
+      const cachedAudio = await getCachedTtsAudio(cacheKey); if (reqId !== ttsRequestSeq) return; if (cachedAudio) {
         setSpeakBtnState(triggerBtn, "playing");
         playCachedAudio(ttsCache.get(cacheKey), finish);
         return;
       }
 
-      setSpeakBtnState(triggerBtn, "loading");
+      if ("speechSynthesis" in window) { setSpeakBtnState(triggerBtn, "playing"); speakWithAndroidWebSpeech(cleanText, finish); return; } setSpeakBtnState(triggerBtn, "loading");
       try {
-        const audioObj = await fetchGeminiTtsAudio(cleanText);
+        const audioObj = await cacheGeminiTts(cacheKey, cleanText);
         ttsCache.set(cacheKey, audioObj);
         if (reqId !== ttsRequestSeq) return;
 
@@ -1547,7 +1536,7 @@ Return strictly valid JSON matching this schema:
           }
         ],
         generationConfig: {
-          responseMimeType: "application/json",
+          responseMimeType: "application/json", responseSchema: { type: "OBJECT", properties: { title: { type: "STRING" }, words: { type: "ARRAY", items: { type: "OBJECT", properties: { word: { type: "STRING" }, meaning: { type: "STRING" }, pos: { type: "STRING" } }, required: ["word", "meaning", "pos"] } } }, required: ["title", "words"] }, thinkingConfig: { thinkingLevel: "minimal" },
           temperature: 0.1
         }
       };
@@ -1571,7 +1560,7 @@ Return strictly valid JSON matching this schema:
           break;
         } catch (err) {
           lastErr = err;
-          if (err && (err.status === 401 || err.status === 403)) {
+          if (err && err.status === 400 && payload.generationConfig.thinkingConfig) { delete payload.generationConfig.thinkingConfig; try { responseJson = await fetchWithBackoff(getGeminiGenerateContentUrl(model), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }, 2); break; } catch (retryErr) { lastErr = retryErr; if (retryErr && (retryErr.status === 401 || retryErr.status === 403)) throw retryErr; } } if (err && (err.status === 401 || err.status === 403)) {
             throw err;
           }
         }
@@ -2221,7 +2210,7 @@ Return strictly valid JSON matching this schema:
       });
     }
 
-    function renderReviewView() {
+    function renderReviewView() { prefetchTtsForWords(state.words);
       $("input-set-title").value = state.setTitle || "";
       $("word-count-badge").textContent = `${state.words.length}단어`;
       $("toggle-shuffle").checked = state.shuffle;
@@ -2322,7 +2311,7 @@ Return strictly valid JSON matching this schema:
     }
 
     // ==================== 13. 단어 테스트 엔진 ====================
-    function startQuiz(sourceWords) {
+    function startQuiz(sourceWords) { prefetchTtsForWords(Array.isArray(sourceWords) && sourceWords.length > 0 ? sourceWords : state.words);
       const source = Array.isArray(sourceWords) && sourceWords.length > 0 ? sourceWords : state.words;
       if (source.length === 0) {
         showToast("테스트할 단어가 없습니다. 먼저 프린트를 촬영하거나 단어를 추가해 주세요.", "error");
