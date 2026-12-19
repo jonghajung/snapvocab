@@ -1361,20 +1361,65 @@ function getGeminiGenerateContentUrl(model) {
         },
         model: ttsModel }; const result = await fetchWithBackoff(ttsUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }, 1);
 
-      const part = result?.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
-      const audioData = part?.inlineData?.data;
-      const mimeType = part?.inlineData?.mimeType || "audio/L16;rate=24000";
-      if (!audioData || !mimeType.startsWith("audio/")) {
+      const audioParts = (result?.candidates?.[0]?.content?.parts || []).filter((p) => p.inlineData?.data);
+      if (!audioParts.length) {
         throw new Error("TTS 오디오 없음");
       }
-
-      const rateMatch = mimeType.match(/rate=(\d+)/i);
-      const sampleRate = rateMatch ? parseInt(rateMatch[1], 10) : 24000;
-      const rawAudioBuffer = base64ToArrayBuffer(audioData); const pcmBuffer = mimeType.includes("wav") && rawAudioBuffer.byteLength > 44 ? rawAudioBuffer.slice(44) : rawAudioBuffer;
-      const pcm16 = new Int16Array(pcmBuffer);
-      const wavBlob = pcmToWav(pcm16, sampleRate);
-      const wavUrl = URL.createObjectURL(wavBlob);
-
+      let sampleRate = 24000;
+      const pcmChunks = [];
+      for (const part of audioParts) {
+        const mimeType = part.inlineData.mimeType || "";
+        const bytes = new Uint8Array(base64ToArrayBuffer(part.inlineData.data));
+        const isWav = bytes.length > 44 && String.fromCharCode(...bytes.slice(0, 4)) === "RIFF" && String.fromCharCode(...bytes.slice(8, 12)) === "WAVE";
+        if (isWav) {
+          const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+          let channels = 1;
+          let bits = 16;
+          let dataStart = -1;
+          let dataSize = 0;
+          let offset = 12;
+          while (offset + 8 <= bytes.length) {
+            const chunkId = String.fromCharCode(...bytes.slice(offset, offset + 4));
+            const chunkSize = view.getUint32(offset + 4, true);
+            if (chunkId === "fmt " && chunkSize >= 16) {
+              channels = view.getUint16(offset + 10, true) || 1;
+              sampleRate = view.getUint32(offset + 12, true) || sampleRate;
+              bits = view.getUint16(offset + 22, true) || 16;
+            } else if (chunkId === "data") {
+              dataStart = offset + 8;
+              dataSize = Math.min(chunkSize, bytes.length - dataStart);
+              break;
+            }
+            offset += 8 + chunkSize + (chunkSize % 2);
+          }
+          if (dataStart < 0 || bits !== 16) {
+            throw new Error("TTS WAV 형식 오류");
+          }
+          let pcm = new Int16Array(bytes.buffer.slice(bytes.byteOffset + dataStart, bytes.byteOffset + dataStart + (dataSize - (dataSize % 2))));
+          if (channels === 2) {
+            const mono = new Int16Array(Math.floor(pcm.length / 2));
+            for (let i = 0; i < mono.length; i++) mono[i] = (pcm[2 * i] + pcm[2 * i + 1]) / 2;
+            pcm = mono;
+          }
+          pcmChunks.push(pcm);
+        } else {
+          const rateMatch = mimeType.match(/rate=(\d+)/i);
+          if (rateMatch) sampleRate = parseInt(rateMatch[1], 10);
+          const usable = bytes.byteLength - (bytes.byteLength % 2);
+          pcmChunks.push(new Int16Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + usable)));
+        }
+      }
+      const totalSamples = pcmChunks.reduce((n, c) => n + c.length, 0);
+      if (!totalSamples) {
+        throw new Error("TTS 오디오 없음");
+      }
+      const pcm16 = new Int16Array(totalSamples);
+      let pos = 0;
+      for (const chunk of pcmChunks) {
+        pcm16.set(chunk, pos);
+        pos += chunk.length;
+      }
+      const wavUrl = URL.createObjectURL(pcmToWav(pcm16, sampleRate));
       return { pcm16, sampleRate, wavUrl };
     }
 
@@ -1397,8 +1442,11 @@ function getGeminiGenerateContentUrl(model) {
           voices.find((v) => v.lang && v.lang.toLowerCase().startsWith("en"));
         if (enVoice) utter.voice = enVoice;
 
-        utter.onend = () => { if (onFinished) onFinished(); };
-        utter.onerror = () => { if (onFinished) onFinished(); };
+        let finished = false;
+        const finishOnce = () => { if (!finished) { finished = true; if (onFinished) onFinished(); } };
+        utter.onend = finishOnce;
+        utter.onerror = finishOnce;
+        setTimeout(finishOnce, Math.max(3000, text.length * 400));
         window.speechSynthesis.speak(utter);
       } catch (_) {
         if (onFinished) onFinished();
@@ -1406,7 +1454,7 @@ function getGeminiGenerateContentUrl(model) {
       }
     }
 
-    function openTtsDb() { return new Promise((resolve, reject) => { try { const req = indexedDB.open("snapvocab-tts", 1); req.onupgradeneeded = () => { req.result.createObjectStore("audio"); }; req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error); } catch (e) { reject(e); } }); } async function idbGetTts(key) { try { const db = await openTtsDb(); return await new Promise((resolve) => { const req = db.transaction("audio", "readonly").objectStore("audio").get(key); req.onsuccess = () => resolve(req.result || null); req.onerror = () => resolve(null); }); } catch (_) { return null; } } async function idbPutTts(key, cached) { try { const db = await openTtsDb(); await new Promise((resolve) => { const tx = db.transaction("audio", "readwrite"); tx.objectStore("audio").put({ pcm: cached.pcm16.buffer.slice(cached.pcm16.byteOffset, cached.pcm16.byteOffset + cached.pcm16.byteLength), sampleRate: cached.sampleRate }, key); tx.oncomplete = () => resolve(); tx.onerror = () => resolve(); tx.onabort = () => resolve(); }); } catch (_) {} } async function getCachedTtsAudio(key) { if (ttsCache.has(key)) return ttsCache.get(key); const stored = await idbGetTts(key); if (!stored || !stored.pcm) return null; try { const pcm16 = new Int16Array(stored.pcm); const sampleRate = stored.sampleRate || 24000; const cached = { pcm16, sampleRate, wavUrl: URL.createObjectURL(pcmToWav(pcm16, sampleRate)) }; ttsCache.set(key, cached); return cached; } catch (_) { return null; } } async function cacheGeminiTts(key, wordText) { const cached = await fetchGeminiTtsAudio(wordText); ttsCache.set(key, cached); await idbPutTts(key, cached); return cached; } const ttsPrefetchAttempted = new Set(); const ttsPrefetchInFlight = new Set(); function prefetchTtsForWords(words) { try { const queue = []; const seen = new Set(); (words || []).slice(0, 10).forEach((item) => { const wordText = String((item && item.word) || item || "").trim(); const key = wordText.toLowerCase(); if (!wordText || seen.has(key) || ttsCache.has(key) || ttsPrefetchAttempted.has(key) || ttsPrefetchInFlight.has(key)) return; seen.add(key); queue.push({ key, wordText }); }); let index = 0; const worker = async () => { while (index < queue.length) { const job = queue[index++]; ttsPrefetchInFlight.add(job.key); try { if (!(await getCachedTtsAudio(job.key))) await cacheGeminiTts(job.key, job.wordText); } catch (_) {} finally { ttsPrefetchInFlight.delete(job.key); ttsPrefetchAttempted.add(job.key); } } }; const workers = Math.min(1, queue.length); for (let i = 0; i < workers; i++) worker(); } catch (_) {} } async function speakEnglish(text, triggerBtn = null) {
+    function openTtsDb() { return new Promise((resolve, reject) => { try { const req = indexedDB.open("snapvocab-tts", 1); req.onupgradeneeded = () => { req.result.createObjectStore("audio"); }; req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error); } catch (e) { reject(e); } }); } async function idbGetTts(key) { try { const db = await openTtsDb(); return await new Promise((resolve) => { const req = db.transaction("audio", "readonly").objectStore("audio").get(key); req.onsuccess = () => resolve(req.result || null); req.onerror = () => resolve(null); }); } catch (_) { return null; } } async function idbPutTts(key, cached) { try { const db = await openTtsDb(); await new Promise((resolve) => { const tx = db.transaction("audio", "readwrite"); tx.objectStore("audio").put({ pcm: cached.pcm16.buffer.slice(cached.pcm16.byteOffset, cached.pcm16.byteOffset + cached.pcm16.byteLength), sampleRate: cached.sampleRate }, key); tx.oncomplete = () => resolve(); tx.onerror = () => resolve(); tx.onabort = () => resolve(); }); } catch (_) {} } async function getCachedTtsAudio(key) { if (ttsCache.has(key)) return ttsCache.get(key); const stored = await idbGetTts(key); if (!stored || !stored.pcm) return null; try { const pcm16 = new Int16Array(stored.pcm); const sampleRate = stored.sampleRate || 24000; const cached = { pcm16, sampleRate, wavUrl: URL.createObjectURL(pcmToWav(pcm16, sampleRate)) }; ttsCache.set(key, cached); return cached; } catch (_) { return null; } } async function cacheGeminiTts(key, wordText) { const cached = await fetchGeminiTtsAudio(wordText); ttsCache.set(key, cached); await idbPutTts(key, cached); return cached; } const ttsPrefetchAttempted = new Set(); const ttsPrefetchInFlight = new Set(); function prefetchTtsForWords(words) { try { const queue = []; const seen = new Set(); (words || []).slice(0, 10).forEach((item) => { const wordText = String((item && item.word) || item || "").trim(); const key = "v2:" + wordText.toLowerCase(); if (!wordText || seen.has(key) || ttsCache.has(key) || ttsPrefetchAttempted.has(key) || ttsPrefetchInFlight.has(key)) return; seen.add(key); queue.push({ key, wordText }); }); let index = 0; const worker = async () => { while (index < queue.length) { const job = queue[index++]; ttsPrefetchInFlight.add(job.key); try { if (!(await getCachedTtsAudio(job.key))) await cacheGeminiTts(job.key, job.wordText); } catch (_) {} finally { ttsPrefetchInFlight.delete(job.key); ttsPrefetchAttempted.add(job.key); } } }; const workers = Math.min(1, queue.length); for (let i = 0; i < workers; i++) worker(); } catch (_) {} } async function speakEnglish(text, triggerBtn = null) {
       const cleanText = String(text || "").trim();
       if (!cleanText) return;
 
@@ -1414,7 +1462,7 @@ function getGeminiGenerateContentUrl(model) {
       stopCurrentSpeech();
 
       const reqId = ++ttsRequestSeq;
-      const cacheKey = cleanText.toLowerCase();
+      const cacheKey = "v2:" + cleanText.toLowerCase();
 
       const finish = () => {
         if (reqId === ttsRequestSeq) {
